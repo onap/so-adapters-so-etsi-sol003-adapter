@@ -21,8 +21,11 @@
 package org.onap.so.adapters.etsisol003adapter.lcm.rest;
 
 import static org.junit.Assert.assertEquals;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.after;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -87,6 +90,9 @@ import org.springframework.test.context.junit4.SpringRunner;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestTemplate;
 import com.google.gson.Gson;
+import com.google.gson.JsonNull;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 
 @RunWith(SpringRunner.class)
 @SpringBootTest(classes = TestApplication.class, webEnvironment = WebEnvironment.RANDOM_PORT)
@@ -161,14 +167,56 @@ public class Sol003LcnControllerTest {
     }
 
     @Test
-    public void lcnNotification_InstantiateCompleted_AaiUpdated() throws URISyntaxException, InterruptedException {
+    public void lcnNotification_InstantiateCompleted_AaiUpdated() throws URISyntaxException {
+        assertInstantiateUpdatesAai(gson.toJson(createVnfInstance()), "10.10.10.10", TENANT_ID);
+    }
+
+    @Test
+    public void lcnNotification_InstantiateCompletedWithNullOamProperty_AaiUpdated() throws URISyntaxException {
+        final JsonObject vnfInstance = gson.toJsonTree(createVnfInstance()).getAsJsonObject();
+        vnfInstance.getAsJsonObject("vnfConfigurableProperties").add("vnfIpAddress", JsonNull.INSTANCE);
+        assertInstantiateUpdatesAai(vnfInstance.toString(), null, TENANT_ID);
+    }
+
+    @Test
+    public void lcnNotification_InstantiateCompletedWithOverflowingOam_OnlyOamAddressOmitted() throws URISyntaxException {
+        final JsonObject vnfInstance = gson.toJsonTree(createVnfInstance()).getAsJsonObject();
+        vnfInstance.getAsJsonObject("vnfConfigurableProperties").add("vnfIpAddress", JsonParser.parseString("1e400"));
+        assertInstantiateUpdatesAai(vnfInstance.toString(), null, TENANT_ID);
+    }
+
+    @Test
+    public void lcnNotification_InstantiateCompletedWithOverflowingTenant_VserverWritesOmitted()
+            throws URISyntaxException {
+        final JsonObject vnfInstance = gson.toJsonTree(createVnfInstance()).getAsJsonObject();
+        getAccessInfo(vnfInstance).add("projectId", JsonParser.parseString("1e400"));
+        sendInstantiateNotification(vnfInstance.toString());
+
+        assertVnfUpdated("10.10.10.10");
+        verify(aaiResourcesClient, after(1000).never()).create(any(AAIResourceUri.class), any(Vserver.class));
+        verify(aaiResourcesClient, never()).connect(any(AAIResourceUri.class), any(AAIResourceUri.class));
+    }
+
+    @Test
+    public void lcnNotification_InstantiateCompletedWithContainerProperties_AaiUsesCompactNumbers()
+            throws URISyntaxException {
+        final JsonObject vnfInstance = gson.toJsonTree(createVnfInstance()).getAsJsonObject();
+        vnfInstance.getAsJsonObject("vnfConfigurableProperties").add("vnfIpAddress", JsonParser.parseString("[2,1e7]"));
+        getAccessInfo(vnfInstance).add("projectId", JsonParser.parseString("[1]"));
+        assertInstantiateUpdatesAai(vnfInstance.toString(), "[2,1.0E7]", "[1]");
+    }
+
+    private JsonObject getAccessInfo(final JsonObject vnfInstance) {
+        return vnfInstance.getAsJsonArray("vimConnectionInfo").get(0).getAsJsonObject().getAsJsonObject("accessInfo");
+    }
+
+    private void sendInstantiateNotification(final String vnfInstanceJson) throws URISyntaxException {
         final VnfLcmOperationOccurrenceNotification vnfLcmOperationOccurrenceNotification =
                 createNotification(OperationEnum.INSTANTIATE);
         addVnfcsToNotification(vnfLcmOperationOccurrenceNotification, ChangeTypeEnum.ADDED);
-        final InlineResponse201 vnfInstance = createVnfInstance();
 
         mockRestServer.expect(requestTo(new URI("http://vnfm:8080/vnfs/myTestVnfIdOnVnfm")))
-                .andRespond(withSuccess(gson.toJson(vnfInstance), MediaType.APPLICATION_JSON));
+                .andRespond(withSuccess(vnfInstanceJson, MediaType.APPLICATION_JSON));
 
         final GenericVnf genericVnf = createGenericVnf("vnfmType1");
         addRelationshipFromGenericVnfToVnfm(genericVnf, "vnfm1");
@@ -189,7 +237,9 @@ public class Sol003LcnControllerTest {
         final ResponseEntity<Void> response =
                 controller.lcnVnfLcmOperationOccurrenceNotificationPost(vnfLcmOperationOccurrenceNotification);
         assertEquals(HttpStatus.NO_CONTENT, response.getStatusCode());
+    }
 
+    private void assertVnfUpdated(final String expectedOamAddress) {
         final ArgumentCaptor<Object> bodyArgument1 = ArgumentCaptor.forClass(Object.class);
         final ArgumentCaptor<AAIResourceUri> uriArgument1 = ArgumentCaptor.forClass(AAIResourceUri.class);
 
@@ -198,8 +248,14 @@ public class Sol003LcnControllerTest {
         assertEquals("/network/generic-vnfs/generic-vnf/myTestVnfId",
                 uriArgument1.getAllValues().get(0).build().toString());
         final GenericVnf updatedGenericVnf = (GenericVnf) bodyArgument1.getAllValues().get(0);
-        assertEquals("10.10.10.10", updatedGenericVnf.getIpv4OamAddress());
+        assertEquals(expectedOamAddress, updatedGenericVnf.getIpv4OamAddress());
         assertEquals("Created", updatedGenericVnf.getOrchestrationStatus());
+    }
+
+    private void assertInstantiateUpdatesAai(final String vnfInstanceJson, final String expectedOamAddress,
+            final String expectedTenantId) throws URISyntaxException {
+        sendInstantiateNotification(vnfInstanceJson);
+        assertVnfUpdated(expectedOamAddress);
 
         final ArgumentCaptor<Object> bodyArgument2 = ArgumentCaptor.forClass(Object.class);
         final ArgumentCaptor<AAIResourceUri> uriArgument2 = ArgumentCaptor.forClass(AAIResourceUri.class);
@@ -207,8 +263,8 @@ public class Sol003LcnControllerTest {
 
         assertEquals(
                 "/cloud-infrastructure/cloud-regions/cloud-region/" + CLOUD_OWNER + "/" + REGION + "/tenants/tenant/"
-                        + TENANT_ID + "/vservers/vserver/myVnfc1",
-                uriArgument2.getAllValues().get(0).build().toString());
+                        + expectedTenantId + "/vservers/vserver/myVnfc1",
+                uriArgument2.getAllValues().get(0).build().getPath());
 
         final Vserver vserver = (Vserver) bodyArgument2.getAllValues().get(0);
         assertEquals("myVnfc1", vserver.getVserverId());
@@ -218,8 +274,8 @@ public class Sol003LcnControllerTest {
         verify(aaiResourcesClient, timeout(1000)).connect(uriArgument1Connect.capture(), uriArgument2Connect.capture());
         assertEquals(
                 "/cloud-infrastructure/cloud-regions/cloud-region/" + CLOUD_OWNER + "/" + REGION + "/tenants/tenant/"
-                        + TENANT_ID + "/vservers/vserver/myVnfc1",
-                uriArgument1Connect.getAllValues().get(0).build().toString());
+                        + expectedTenantId + "/vservers/vserver/myVnfc1",
+                uriArgument1Connect.getAllValues().get(0).build().getPath());
         assertEquals("/network/generic-vnfs/generic-vnf/myTestVnfId",
                 uriArgument2Connect.getAllValues().get(0).build().toString());
     }
