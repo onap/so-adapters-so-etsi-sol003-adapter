@@ -80,11 +80,13 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.mock.http.client.MockClientHttpRequest;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.junit4.SpringRunner;
 import org.springframework.test.web.client.MockRestServiceServer;
-import org.springframework.test.web.client.match.MockRestRequestMatchers;
 import org.springframework.web.client.RestTemplate;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.gson.Gson;
 
 /**
@@ -308,8 +310,11 @@ public class Sol003PackageManagementSubscriptionControllerTest {
         final String json = new String(Files.readAllBytes(Paths.get(file)));
         final PkgmSubscriptionRequest request = gson.fromJson(json, PkgmSubscriptionRequest.class);
 
+        final ObjectMapper objectMapper = new ObjectMapper();
+        final JsonNode expectedSubscription = objectMapper.readTree(gson.toJson(getEtsiCatalogPkgmSubscriptionRequest()));
         mockRestServiceServer.expect(requestTo(msbEndpoint)).andExpect(method(HttpMethod.POST))
-                .andExpect(MockRestRequestMatchers.content().json(gson.toJson(getEtsiCatalogPkgmSubscriptionRequest())))
+                .andExpect(actual -> assertEquals(expectedSubscription,
+                        objectMapper.readTree(((MockClientHttpRequest) actual).getBodyAsBytes())))
                 .andRespond(withSuccess(gson.toJson(buildPkgmSubscription()), MediaType.APPLICATION_JSON));
 
 
@@ -332,6 +337,7 @@ public class Sol003PackageManagementSubscriptionControllerTest {
                                 PkgmNotificationsFilter.NotificationTypesEnum.VNFPACKAGEONBOARDINGNOTIFICATION)
                         .addVnfdIdItem("VNFDID").addVnfPkgIdItem("VNFPKGID")
                         .addOperationalStateItem(PkgmNotificationsFilter.OperationalStateEnum.ENABLED)
+                        .usageState(List.of())
                         .addVnfProductsFromProvidersItem(new VnfProductsProviders().vnfProvider("EST")
                                 .addVnfProductsItem(new VnfProducts().vnfProductName("VnfProducts")
                                         .addVersionsItem(new Version().vnfSoftwareVersion("vnfSoftwareVersion")

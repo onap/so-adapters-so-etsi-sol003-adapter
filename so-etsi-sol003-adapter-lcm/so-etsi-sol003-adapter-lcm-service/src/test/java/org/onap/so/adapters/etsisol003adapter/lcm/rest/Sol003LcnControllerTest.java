@@ -87,6 +87,8 @@ import org.springframework.test.context.junit4.SpringRunner;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestTemplate;
 import com.google.gson.Gson;
+import com.google.gson.JsonNull;
+import com.google.gson.JsonObject;
 
 @RunWith(SpringRunner.class)
 @SpringBootTest(classes = TestApplication.class, webEnvironment = WebEnvironment.RANDOM_PORT)
@@ -161,14 +163,25 @@ public class Sol003LcnControllerTest {
     }
 
     @Test
-    public void lcnNotification_InstantiateCompleted_AaiUpdated() throws URISyntaxException, InterruptedException {
+    public void lcnNotification_InstantiateCompleted_AaiUpdated() throws URISyntaxException {
+        assertInstantiateUpdatesAai(gson.toJson(createVnfInstance()), "10.10.10.10");
+    }
+
+    @Test
+    public void lcnNotification_InstantiateCompletedWithNullOamProperty_AaiUpdated() throws URISyntaxException {
+        final JsonObject vnfInstance = gson.toJsonTree(createVnfInstance()).getAsJsonObject();
+        vnfInstance.getAsJsonObject("vnfConfigurableProperties").add("vnfIpAddress", JsonNull.INSTANCE);
+        assertInstantiateUpdatesAai(vnfInstance.toString(), null);
+    }
+
+    private void assertInstantiateUpdatesAai(final String vnfInstanceJson, final String expectedOamAddress)
+            throws URISyntaxException {
         final VnfLcmOperationOccurrenceNotification vnfLcmOperationOccurrenceNotification =
                 createNotification(OperationEnum.INSTANTIATE);
         addVnfcsToNotification(vnfLcmOperationOccurrenceNotification, ChangeTypeEnum.ADDED);
-        final InlineResponse201 vnfInstance = createVnfInstance();
 
         mockRestServer.expect(requestTo(new URI("http://vnfm:8080/vnfs/myTestVnfIdOnVnfm")))
-                .andRespond(withSuccess(gson.toJson(vnfInstance), MediaType.APPLICATION_JSON));
+                .andRespond(withSuccess(vnfInstanceJson, MediaType.APPLICATION_JSON));
 
         final GenericVnf genericVnf = createGenericVnf("vnfmType1");
         addRelationshipFromGenericVnfToVnfm(genericVnf, "vnfm1");
@@ -198,7 +211,7 @@ public class Sol003LcnControllerTest {
         assertEquals("/network/generic-vnfs/generic-vnf/myTestVnfId",
                 uriArgument1.getAllValues().get(0).build().toString());
         final GenericVnf updatedGenericVnf = (GenericVnf) bodyArgument1.getAllValues().get(0);
-        assertEquals("10.10.10.10", updatedGenericVnf.getIpv4OamAddress());
+        assertEquals(expectedOamAddress, updatedGenericVnf.getIpv4OamAddress());
         assertEquals("Created", updatedGenericVnf.getOrchestrationStatus());
 
         final ArgumentCaptor<Object> bodyArgument2 = ArgumentCaptor.forClass(Object.class);

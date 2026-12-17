@@ -24,8 +24,6 @@ import static org.slf4j.LoggerFactory.getLogger;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import org.json.JSONException;
-import org.json.JSONObject;
 import org.onap.aai.domain.yang.GenericVnf;
 import org.onap.aai.domain.yang.Relationship;
 import org.onap.aai.domain.yang.Vserver;
@@ -42,12 +40,18 @@ import org.onap.so.adapters.etsisol003adapter.lcm.lcn.model.LcnVnfLcmOperationOc
 import org.onap.so.adapters.etsisol003adapter.lcm.lcn.model.VnfLcmOperationOccurrenceNotification;
 import org.onap.so.adapters.etsisol003adapter.lcm.lcn.model.VnfLcmOperationOccurrenceNotification.OperationStateEnum;
 import org.slf4j.Logger;
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 /**
  * Performs updates to AAI based on a received notification. The updates are executed in a separate thread so as the
  * notification response to the VNFM is not delayed.
  */
 public class NotificationHandler implements Runnable {
+    private static final ObjectMapper OBJECT_MAPPER =
+            new ObjectMapper().setDefaultPropertyInclusion(JsonInclude.Include.NON_NULL);
+
     private static Logger logger = getLogger(NotificationHandler.class);
     private final VnfLcmOperationOccurrenceNotification vnfLcmOperationOccurrenceNotification;
     private final AaiHelper aaiHelper;
@@ -119,13 +123,15 @@ public class NotificationHandler implements Runnable {
             genericVnf.setIpv4OamAddress(oamIpAddressSource.getValue());
         } else {
             try {
-                logger.debug("ConfigurableProperties: " + vnfInstance.getVnfConfigurableProperties());
-                if (vnfInstance.getVnfConfigurableProperties() == null) {
+                final Map<?, ?> configurableProperties = (Map<?, ?>) vnfInstance.getVnfConfigurableProperties();
+                logger.debug("ConfigurableProperties: {}", configurableProperties);
+                if (configurableProperties == null) {
                     logger.warn("No ConfigurableProperties, cannot set OAM IP Address");
+                    return;
                 }
-                final JSONObject properties = new JSONObject((Map) vnfInstance.getVnfConfigurableProperties());
-                genericVnf.setIpv4OamAddress(properties.get(oamIpAddressSource.getValue()).toString());
-            } catch (final JSONException jsonException) {
+                final JsonNode properties = OBJECT_MAPPER.valueToTree(configurableProperties);
+                genericVnf.setIpv4OamAddress(getRequiredPropertyAsString(properties, oamIpAddressSource.getValue()));
+            } catch (final IllegalArgumentException jsonException) {
                 logger.error("Error getting vnfIpAddress", jsonException);
             }
         }
@@ -269,8 +275,13 @@ public class NotificationHandler implements Runnable {
     }
 
     private String getTenant(final InlineResponse201VimConnectionInfo vimConnectionInfo) {
-        final JSONObject vimConnectionJsonObject = new JSONObject(vimConnectionInfo);
-        return vimConnectionJsonObject.getJSONObject("accessInfo").get("projectId").toString();
+        final JsonNode accessInfo = OBJECT_MAPPER.valueToTree(vimConnectionInfo.getAccessInfo());
+        return getRequiredPropertyAsString(accessInfo, "projectId");
+    }
+
+    private static String getRequiredPropertyAsString(final JsonNode properties, final String name) {
+        final JsonNode value = properties.required(name).requireNonNull();
+        return value.isContainerNode() ? value.toString() : value.asText();
     }
 
 }
